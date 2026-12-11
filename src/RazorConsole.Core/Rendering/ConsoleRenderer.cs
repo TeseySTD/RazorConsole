@@ -59,6 +59,30 @@ internal sealed class ConsoleRenderer(
 
     public override Dispatcher Dispatcher => _dispatcher;
 
+    private VNode? _wrapper;
+    private RetainedMode? _retainedMode;
+
+    internal RetainedMode RetainedMode
+    {
+        get
+        {
+            if (_retainedMode is null)
+            {
+                RetainedMode = Layout.RetainedTree.FromEnvironment();
+            }
+
+            return _retainedMode!.Value;
+        }
+
+        set
+        {
+            _retainedMode = value;
+            _layouter.Mode = value;
+        }
+    }
+
+    private bool Retained => RetainedMode != RetainedMode.Off;
+
 #if NET9_0_OR_GREATER
     /// <summary>The console renderer is interactive: components handle events as soon as they render.</summary>
     protected override RendererInfo RendererInfo { get; } = new("Console", isInteractive: true);
@@ -587,6 +611,7 @@ internal sealed class ConsoleRenderer(
                 return RenderSnapshot.Empty;
             }
 
+            _ = RetainedMode;
             var rootNode = CreateRenderableRoot(componentNode);
             if (rootNode is null)
             {
@@ -594,7 +619,15 @@ internal sealed class ConsoleRenderer(
                 return RenderSnapshot.Empty;
             }
 
-            _vnodeIdAccessor?.UpdateSnapshot(rootNode);
+            if (RetainedMode == RetainedMode.Full)
+            {
+                _vnodeIdAccessor?.UpdateDeferred(rootNode);
+            }
+            else
+            {
+                _vnodeIdAccessor?.UpdateSnapshot(rootNode);
+            }
+
             return new RenderSnapshot(rootNode, new VdomFrameSource(rootNode, sequence, _layouter), Array.Empty<IAnimatedConsoleRenderable>());
         }
         catch (Exception ex)
@@ -626,7 +659,7 @@ internal sealed class ConsoleRenderer(
         {
             0 => null,
             1 => collected[0],
-            _ => CreateDivWrapper(collected),
+            _ => Retained ? RetainDivWrapper(collected) : CreateDivWrapper(collected),
         };
     }
 
@@ -635,6 +668,7 @@ internal sealed class ConsoleRenderer(
         var result = new List<VNode>();
         foreach (var child in node.Children)
         {
+            child.Parent = node;
             EnumerateRenderableSubtree(child, visitedComponents, result);
         }
 
@@ -646,10 +680,24 @@ internal sealed class ConsoleRenderer(
         switch (node.Kind)
         {
             case VNodeKind.Element:
-                result.Add(CloneElementWithRenderableChildren(node, visitedComponents));
-                break;
             case VNodeKind.Text:
-                result.Add(VNode.CreateText(node.Text));
+                if (Retained && node.Snapshot is { } unchanged)
+                {
+                    result.Add(unchanged);
+                    break;
+                }
+
+                var clone = node.Kind == VNodeKind.Element
+                    ? CloneElementWithRenderableChildren(node, visitedComponents)
+                    : VNode.CreateText(node.Text);
+                if (Retained)
+                {
+                    clone.ID = node.ID;
+                    clone.Slot = node.Slot ??= new RetainedSlot();
+                    node.Snapshot = clone;
+                }
+
+                result.Add(clone);
                 break;
             case VNodeKind.Component:
                 EnumerateComponentRenderableChildren(node, visitedComponents, result);
@@ -657,6 +705,7 @@ internal sealed class ConsoleRenderer(
             default:
                 foreach (var child in node.Children)
                 {
+                    child.Parent = node;
                     EnumerateRenderableSubtree(child, visitedComponents, result);
                 }
                 break;
@@ -666,7 +715,14 @@ internal sealed class ConsoleRenderer(
     private void EnumerateComponentRenderableChildren(VNode node, HashSet<int> visitedComponents, List<VNode> result)
     {
         var childId = TryGetComponentId(node);
-        if (childId.HasValue && !visitedComponents.Contains(childId.Value) && _componentRoots.TryGetValue(childId.Value, out var componentRoot))
+
+        // The slot must exist and be linked even before the component renders, or its first render marks nothing dirty.
+        if (Retained && childId.HasValue)
+        {
+            GetOrCreateComponentSlot(childId.Value).Parent = node;
+        }
+
+        if (childId.HasValue && !visitedComponents.Contains(childId.Value) && _componentRoots.TryGetValue(childId.Value, out var componentRoot) && componentRoot.Children.Count > 0)
         {
             visitedComponents.Add(childId.Value);
             var descendants = CollectRenderableChildren(componentRoot, visitedComponents);
@@ -678,6 +734,7 @@ internal sealed class ConsoleRenderer(
 
         foreach (var child in node.Children)
         {
+            child.Parent = node;
             EnumerateRenderableSubtree(child, visitedComponents, result);
         }
     }
@@ -711,6 +768,7 @@ internal sealed class ConsoleRenderer(
         var nestedChildren = new List<VNode>();
         foreach (var child in element.Children)
         {
+            child.Parent = element;
             EnumerateRenderableSubtree(child, visitedComponents, nestedChildren);
         }
 
@@ -741,6 +799,24 @@ internal sealed class ConsoleRenderer(
 
     /// <summary>Marks the div that groups a component's multiple root nodes; it is not authored markup.</summary>
     internal const string ComponentWrapperAttribute = "data-component-wrapper";
+
+    // The wrapper has no live node: it is reused while its children are, and keeps its id and widget otherwise.
+    private VNode RetainDivWrapper(List<VNode> children)
+    {
+        if (_wrapper is { } previous && previous.Children.SequenceEqual(children, ReferenceEqualityComparer.Instance))
+        {
+            return previous;
+        }
+
+        var wrapper = CreateDivWrapper(children);
+        wrapper.Slot = _wrapper?.Slot ?? new RetainedSlot();
+        if (_wrapper is not null)
+        {
+            wrapper.ID = _wrapper.ID;
+        }
+
+        return _wrapper = wrapper;
+    }
 
     private static VNode CreateDivWrapper(List<VNode> children)
     {

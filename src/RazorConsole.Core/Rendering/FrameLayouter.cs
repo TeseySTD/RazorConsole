@@ -25,6 +25,22 @@ internal sealed class FrameLayouter(
     private readonly Lock _sync = new();
     private long _appliedSequence;
     private int _layoutCount;
+    private RetainedMode _mode;
+
+    public RetainedMode Mode
+    {
+        get => _mode;
+        set
+        {
+            _mode = value;
+            translationContext.ReuseWidgets = value == RetainedMode.Full;
+        }
+    }
+
+    /// <summary>
+    /// Held while retained widgets are laid out or painted: a later layout updates them in place.
+    /// </summary>
+    public Lock WidgetLock => _sync;
 
     /// <summary>Raised after a layout became what <see cref="IVNodeLayoutAccessor"/> reports, on the thread that laid out.</summary>
     public event Action? LayoutApplied;
@@ -63,26 +79,62 @@ internal sealed class FrameLayouter(
             // Taken before laying out: a scroll change that layout itself makes leaves the key stale, so the next paint
             // lays out once more and settles.
             var key = CurrentKey();
+            var retained = Mode == RetainedMode.Full;
+
+            // An older render is about to update the shared widgets: read the layout on screen out of them first.
+            if (retained && renderSequence != 0 && renderSequence < _appliedSequence)
+            {
+                layoutAccessor?.Materialize();
+            }
+
             translationContext.ClearAnimatedRenderables();
             scrollStateRegistry?.BeginLayoutPass();
 
             var widgetRoot = translationContext.Translate(root);
-            var result = layoutEngine.Layout(widgetRoot, ViewportConstraints());
-            Interlocked.Increment(ref _layoutCount);
-            var layout = new FrameLayout(
-                key,
-                result.Root,
-                result.Size,
-                result.EnumerateLayoutInfos(),
-                result.EnumerateLayoutParentIds(),
-                translationContext.AnimatedRenderables.ToArray());
+            var size = layoutEngine.MeasureAndArrange(widgetRoot, ViewportConstraints(), renderVersion: 0, useCache: retained);
+            var generation = Interlocked.Increment(ref _layoutCount);
+
+            // The index walks the whole tree. With retained widgets it is built when something asks for it, and only
+            // until a later layout updates the widgets.
+            LayoutIndex? index = null;
+            LayoutIndex? ReadIndex()
+            {
+                lock (_sync)
+                {
+                    if (index is null && (!retained || generation == _layoutCount))
+                    {
+                        var result = LayoutEngine.CreateResult(widgetRoot, size);
+                        index = new LayoutIndex(result.EnumerateLayoutInfos(), result.EnumerateLayoutParentIds());
+                    }
+
+                    return index;
+                }
+            }
+
+            if (!retained)
+            {
+                ReadIndex();
+            }
+
+            var layout = new FrameLayout(key, widgetRoot, size, ReadIndex, translationContext.AnimatedRenderables.ToArray())
+            {
+                Generation = generation,
+            };
 
             // A render without a sequence (tests) always applies; an older render never replaces a newer one.
             var applied = renderSequence == 0 || renderSequence >= _appliedSequence;
             if (applied)
             {
                 _appliedSequence = Math.Max(_appliedSequence, renderSequence);
-                layoutAccessor?.UpdateSnapshot(root, layout.Layouts, layout.LayoutParents);
+                if (retained)
+                {
+                    layoutAccessor?.UpdateDeferred(root, _sync, ReadIndex);
+                }
+                else
+                {
+                    layoutAccessor?.UpdateSnapshot(root, layout.Layouts, layout.LayoutParents);
+                }
+
                 LayoutApplied?.Invoke();
             }
 
@@ -103,11 +155,23 @@ internal sealed class FrameLayouter(
 /// <summary>What a layout was made for: the viewport size and the scroll state version.</summary>
 internal readonly record struct LayoutKey(int Width, int Height, long ScrollVersion);
 
+/// <summary>The layout of every node of a laid-out tree, and the layout parent of each.</summary>
+internal sealed record LayoutIndex(
+    IReadOnlyCollection<VNodeLayoutInfo> Layouts,
+    IReadOnlyDictionary<string, string?> Parents);
+
 /// <summary>One layout of a rendered tree: the laid-out widgets and the layout of every node.</summary>
 internal sealed record FrameLayout(
     LayoutKey Key,
     Widget Root,
     LayoutSize Size,
-    IReadOnlyCollection<VNodeLayoutInfo> Layouts,
-    IReadOnlyDictionary<string, string?> LayoutParents,
-    IReadOnlyCollection<IAnimatedConsoleRenderable> AnimatedRenderables);
+    Func<LayoutIndex?> ReadIndex,
+    IReadOnlyCollection<IAnimatedConsoleRenderable> AnimatedRenderables)
+{
+    /// <summary>The number of the layout pass that made this layout.</summary>
+    public int Generation { get; init; }
+
+    public IReadOnlyCollection<VNodeLayoutInfo>? Layouts => ReadIndex()?.Layouts;
+
+    public IReadOnlyDictionary<string, string?>? LayoutParents => ReadIndex()?.Parents;
+}

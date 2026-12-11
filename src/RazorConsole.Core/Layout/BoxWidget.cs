@@ -135,42 +135,42 @@ public sealed class BoxWidget : Widget
 
     public Widget Child => Children[0];
 
-    public int PaddingLeft { get; }
+    public int PaddingLeft { get; private set; }
 
-    public int PaddingTop { get; }
+    public int PaddingTop { get; private set; }
 
-    public int PaddingRight { get; }
+    public int PaddingRight { get; private set; }
 
-    public int PaddingBottom { get; }
+    public int PaddingBottom { get; private set; }
 
-    public int MarginLeft { get; }
+    public int MarginLeft { get; private set; }
 
-    public int MarginTop { get; }
+    public int MarginTop { get; private set; }
 
-    public int MarginRight { get; }
+    public int MarginRight { get; private set; }
 
-    public int MarginBottom { get; }
+    public int MarginBottom { get; private set; }
 
-    public int? Width { get; }
+    public int? Width { get; private set; }
 
-    public int? Height { get; }
+    public int? Height { get; private set; }
 
-    public bool Expand { get; }
+    public bool Expand { get; private set; }
 
-    public bool FillWidth { get; }
+    public bool FillWidth { get; private set; }
 
-    public bool FillHeight { get; }
+    public bool FillHeight { get; private set; }
 
-    public string? Title { get; }
+    public string? Title { get; private set; }
 
-    public BoxBorder Border { get; }
+    public BoxBorder Border { get; private set; }
 
-    public Style? BorderStyle { get; }
+    public Style? BorderStyle { get; private set; }
 
     /// <summary>
     /// Gets or sets how the scrollbar is drawn when the content is a <see cref="ScrollViewportWidget"/>; <see langword="null"/> draws none.
     /// </summary>
-    public ScrollbarOptions? Scrollbar { get; init; }
+    public ScrollbarOptions? Scrollbar { get; set; }
 
     private ScrollViewportWidget? Viewport => Child as ScrollViewportWidget;
 
@@ -189,6 +189,29 @@ public sealed class BoxWidget : Widget
     private int BorderRightThickness => Border.Right == BoxBorderStyle.None ? 0 : 1;
 
     private int BorderBottomThickness => Border.Bottom == BoxBorderStyle.None ? 0 : 1;
+
+    private protected override bool TryCopyFrom(Widget next)
+    {
+        var other = (BoxWidget)next;
+        PaddingLeft = other.PaddingLeft;
+        PaddingTop = other.PaddingTop;
+        PaddingRight = other.PaddingRight;
+        PaddingBottom = other.PaddingBottom;
+        MarginLeft = other.MarginLeft;
+        MarginTop = other.MarginTop;
+        MarginRight = other.MarginRight;
+        MarginBottom = other.MarginBottom;
+        Width = other.Width;
+        Height = other.Height;
+        Expand = other.Expand;
+        FillWidth = other.FillWidth;
+        FillHeight = other.FillHeight;
+        Title = other.Title;
+        Border = other.Border;
+        BorderStyle = other.BorderStyle;
+        Scrollbar = other.Scrollbar;
+        return true;
+    }
 
     protected override LayoutSize MeasureCore(LayoutContext context, BoxConstraints constraints)
     {

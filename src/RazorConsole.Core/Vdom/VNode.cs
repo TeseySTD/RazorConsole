@@ -30,6 +30,26 @@ public sealed class VNode : IEquatable<VNode>
 
     public VNodeKind Kind { get; }
 
+    // Retained tree spike (#466). Parent and Snapshot belong to the live tree and are used on the renderer dispatcher
+    // only. Slot is shared between a live node and its snapshot clones and is used by the layout only.
+    internal VNode? Parent { get; set; }
+
+    internal VNode? Snapshot { get; set; }
+
+    internal Layout.RetainedSlot? Slot { get; set; }
+
+    // Whether this node or a descendant can take focus; set on first use for snapshot clones, which do not change.
+    internal bool? HasFocusTargets { get; set; }
+
+    // A changed node makes the cached snapshot of itself and of every ancestor stale.
+    private void Invalidate()
+    {
+        for (var node = this; node is not null; node = node.Parent)
+        {
+            node.Snapshot = null;
+        }
+    }
+
     public string? TagName { get; private set; }
 
     public string Text { get; private set; }
@@ -63,6 +83,7 @@ public sealed class VNode : IEquatable<VNode>
 
     public void AddChild(VNode child)
     {
+        Invalidate();
         if (child is null)
         {
             throw new ArgumentNullException(nameof(child));
@@ -73,6 +94,7 @@ public sealed class VNode : IEquatable<VNode>
 
     public void InsertChild(int index, VNode child)
     {
+        Invalidate();
         if (child is null)
         {
             throw new ArgumentNullException(nameof(child));
@@ -88,6 +110,7 @@ public sealed class VNode : IEquatable<VNode>
 
     public void RemoveChildAt(int index)
     {
+        Invalidate();
         if ((uint)index >= (uint)_children.Count)
         {
             return;
@@ -99,6 +122,7 @@ public sealed class VNode : IEquatable<VNode>
     /// <summary>Moves children as one simultaneous permutation, like Blazor's permutation list.</summary>
     public void PermuteChildren(IReadOnlyList<(int From, int To)> moves)
     {
+        Invalidate();
         var snapshot = _children.ToArray();
         foreach (var (from, to) in moves)
         {
@@ -108,6 +132,7 @@ public sealed class VNode : IEquatable<VNode>
 
     public void SetAttribute(string name, string? value)
     {
+        Invalidate();
         if ((Kind != VNodeKind.Element && Kind != VNodeKind.Component) || string.IsNullOrWhiteSpace(name))
         {
             return;
@@ -118,6 +143,7 @@ public sealed class VNode : IEquatable<VNode>
 
     public void RemoveAttribute(string name)
     {
+        Invalidate();
         if ((Kind != VNodeKind.Element && Kind != VNodeKind.Component) || string.IsNullOrWhiteSpace(name))
         {
             return;
@@ -128,6 +154,7 @@ public sealed class VNode : IEquatable<VNode>
 
     public void SetEvent(string name, ulong handlerId, VNodeEventOptions? options = null)
     {
+        Invalidate();
         if (Kind != VNodeKind.Element || string.IsNullOrWhiteSpace(name) || handlerId == 0)
         {
             return;
@@ -139,6 +166,7 @@ public sealed class VNode : IEquatable<VNode>
 
     public void RemoveEvent(string name)
     {
+        Invalidate();
         if (Kind != VNodeKind.Element || string.IsNullOrWhiteSpace(name))
         {
             return;
@@ -149,6 +177,7 @@ public sealed class VNode : IEquatable<VNode>
 
     public void SetText(string? text)
     {
+        Invalidate();
         if (Kind == VNodeKind.Text)
         {
             Text = text ?? string.Empty;
@@ -157,6 +186,7 @@ public sealed class VNode : IEquatable<VNode>
 
     public void SetKey(string? key)
     {
+        Invalidate();
         if (Kind == VNodeKind.Element || Kind == VNodeKind.Component)
         {
             Key = string.IsNullOrWhiteSpace(key) ? null : key;
@@ -165,6 +195,7 @@ public sealed class VNode : IEquatable<VNode>
 
     public void SetTagName(string tagName)
     {
+        Invalidate();
         if (Kind == VNodeKind.Element && !string.IsNullOrWhiteSpace(tagName))
         {
             TagName = tagName;
