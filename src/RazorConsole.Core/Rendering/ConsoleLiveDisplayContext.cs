@@ -13,7 +13,6 @@ internal sealed class ConsoleLiveDisplayContext : IDisposable, IAsyncDisposable,
 {
     private readonly ILiveDisplayCanvas _canvas;
     private readonly Lock _sync = new();
-    private readonly VdomDiffService _diffService;
     private readonly ConsoleRenderer _renderer;
     private bool _disposed;
     private int _scrollRepaintPending;
@@ -42,7 +41,9 @@ internal sealed class ConsoleLiveDisplayContext : IDisposable, IAsyncDisposable,
 
         _canvas.Refreshed += OnFrameRefreshed;
         _snapshotSubscription = renderer.Subscribe(this);
-        _diffService = diffService ?? new VdomDiffService();
+
+        // The trees are no longer diffed (see Show). The parameter stays until VdomDiffService is removed.
+        _ = diffService;
     }
 
     /// <summary>
@@ -65,11 +66,14 @@ internal sealed class ConsoleLiveDisplayContext : IDisposable, IAsyncDisposable,
                 return false;
             }
 
-            // An unchanged tree keeps the current output; any change repaints the whole frame.
+            // An unchanged tree keeps the current output; any change repaints the whole frame. Whether the tree changed
+            // comes from the renderer, which learns it from Blazor's edits, so the trees are not compared here.
             var updated = always
-                || _current?.Root is not { } previousRoot
+                || _current is not { Root: { } previousRoot } previous
                 || view.Root is not { } currentRoot
-                || _diffService.HasChanges(previousRoot, currentRoot);
+                || (view.TreeVersion > 0 && previous.TreeVersion > 0
+                    ? view.TreeVersion != previous.TreeVersion
+                    : !ReferenceEquals(previousRoot, currentRoot));
             if (updated)
             {
                 _canvas.UpdateTarget(view.Source);

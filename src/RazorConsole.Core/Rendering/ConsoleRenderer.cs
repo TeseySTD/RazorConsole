@@ -220,7 +220,9 @@ internal sealed class ConsoleRenderer(
     {
         try
         {
-            _treeVersion++;
+            // Blazor already diffed the render trees: a batch without edits or disposals left the tree as it was, so the
+            // tree version, which tells the display whether to repaint, only moves when one of them is there.
+            var changed = batch.DisposedComponentIDs.Count > 0;
 
             // Process updated components
             var updatedComponents = batch.UpdatedComponents;
@@ -229,6 +231,7 @@ internal sealed class ConsoleRenderer(
             for (var i = 0; i < updatedComponentsCount; i++)
             {
                 var diff = updatedComponentsArray[i];
+                changed |= diff.Edits.Count > 0;
                 try
                 {
                     ApplyComponentEdits(batch, diff);
@@ -248,6 +251,11 @@ internal sealed class ConsoleRenderer(
             {
                 var componentId = disposedComponentIdsArray[i];
                 _componentRoots.Remove(componentId);
+            }
+
+            if (changed)
+            {
+                _treeVersion++;
             }
 
             var snapshot = CreateSnapshot();
@@ -555,7 +563,7 @@ internal sealed class ConsoleRenderer(
         var treeVersion = _treeVersion;
         _snapshotFailed = false;
         var sequence = Interlocked.Increment(ref _snapshotSequence);
-        var snapshot = CreateSnapshotCore(sequence) with { Sequence = sequence };
+        var snapshot = CreateSnapshotCore(sequence) with { Sequence = sequence, TreeVersion = treeVersion };
         _snapshotTreeVersion = _snapshotFailed ? null : treeVersion;
         _lastSnapshot = snapshot;
         NotifyTrackers(snapshot);
@@ -905,6 +913,12 @@ internal sealed class ConsoleRenderer(
 
         /// <summary>Creation order: a snapshot with a higher value reflects a later render.</summary>
         internal long Sequence { get; init; }
+
+        /// <summary>
+        /// The version of the tree this snapshot shows: it changes only when a render changed the tree, so two snapshots
+        /// with the same value look the same. 0 when unknown.
+        /// </summary>
+        internal long TreeVersion { get; init; }
     }
 
     private void NotifyObservers(RenderSnapshot snapshot)
